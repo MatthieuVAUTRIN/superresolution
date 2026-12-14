@@ -88,4 +88,3 @@ tests/                    Experiment notebooks
 ## Environment
 
 The code uses Python 3 with `numpy`, `scipy`, `numba` (including `numba.cuda` for the GPU beamformer), `matplotlib` and `kneed`.
-```
