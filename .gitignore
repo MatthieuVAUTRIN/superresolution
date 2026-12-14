@@ -3,3 +3,9 @@ data_nsi/
 data_filtered/
 data_bf/
 data_rf/
+
+# Python / numba caches
+__pycache__/
+*.py[cod]
+*.nbi
+*.nbc
