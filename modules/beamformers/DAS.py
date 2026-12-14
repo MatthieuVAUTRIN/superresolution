@@ -1,0 +1,250 @@
+import json
+import timeit
+import os
+import math
+
+import numpy as np
+import numpy as np
+from numba import njit
+
+import modules.apodization as apod
+
+
+class Das:
+    def __init__(
+        self,
+        nsi_dc_offset,
+        params,
+        sampling_rate,
+        samples,
+        nx,
+        nz,
+        using_real_data,
+        interpolate_data,
+        bf_dtype,
+        debug,
+    ):
+
+        self.nsi_dc_offset = nsi_dc_offset
+        self.nx = nx
+        self.nz = nz
+        self.dx = params["image"]["dx"]
+        self.dz = params["image"]["dz"]
+        self.x0 = params["image"]["x0"]
+        self.z0 = params["image"]["z0"]
+        # mutliplying delay by interpolation rate to make sure its correct
+        self.delay0 = (
+            params["rf"]["delay0"] * params["rf"]["interpolation_factor"]
+            if interpolate_data
+            else params["rf"]["delay0"]
+        )
+        self.pitch = params["array"]["pitch"]
+        self.c = params["rf"]["C"]
+        self.array_length = params["array"]["length"]
+        self.samples = samples
+        self.sampling_rate = sampling_rate
+        self.aperture = params["array"]["aperture"]
+        self.using_real_data = using_real_data
+        self.bf_dtype = bf_dtype
+        self.debug = debug
+        self.angles = params["rf"]["angles"]
+
+        print("Initialized DAS beamformer - CPU")
+
+    @staticmethod
+    @njit(parallel=True)
+    def _beamforming(
+        rf,
+        nx,
+        nz,
+        dx,
+        dz,
+        x0,
+        z0,
+        delay0,
+        pitch,
+        c,
+        array_length,
+        samples,
+        sampling_rate,
+        aperture,
+        apodization_function,
+        nsi_dc_offset,
+        using_real_data,
+        frames,
+        bf_dtype,
+        debug,
+        angles,
+    ):
+
+        # var initrt
+        fixed_delay = delay0 / c
+
+        bf = np.zeros((nz, nx, len(angles), frames), dtype=bf_dtype)
+
+        cos_angles = [np.cos(angle * np.pi / 180) for angle in angles]
+        sin_angles = [np.sin(angle * np.pi / 180) for angle in angles]
+
+        t0_delay = [fixed_delay for _ in range(len(angles))]
+
+        if using_real_data:
+            t0_delay = [
+                t0_delay[i] + ((array_length * pitch) * sin_angle / c) * (angles[i] < 0)
+                for i, sin_angle in enumerate(sin_angles)
+            ]
+            min_t0_delay = min(t0_delay)
+            # t0_delay = [t0_delay[i] - min_t0_delay for i in range(len(t0_delay))]
+
+        # scaled_dx = (
+        #     array_length * pitch
+        # ) / nx  #! works for data with x0 = 0 otherwise we need to calculate the actual
+        # scaled_dz = (
+        #     samples / sampling_rate * c / 2
+        # ) / nz  #! dstance to image xmax - xmin
+
+        # Maximum imaging depth
+
+        # scaled_dz = dz * nz / samples
+
+        if debug:
+            print("\n" + "=" * 60)
+            print(f"✓ BEAMFORMING CONFIGURATION:")
+            print(f"  • Resolution: {nx} x {nz}")
+            print(
+                f"  • Acquisition depth:",
+                (samples / sampling_rate * c / 2),
+                "m",
+                f"({nz} samples)",
+            )
+            print(f"  • Fixed delay:", fixed_delay, "s", delay0, "m")
+            print(f"  • Delays: ", t0_delay, " - Min delay: ", min_t0_delay, "s")
+            print(
+                f"  • Array length:",
+                array_length * pitch,
+                "m",
+                f"({nx} samples)",
+            )
+            print(f"  • dx:", dx, "m, dz:", dz, "m")
+            print(f"  • Apodization: {apodization_function}")
+            print(f"  • Processing {len(angles)} angle(s)")
+            print("-" * 60)
+
+        for h in range(0, frames):  # for each frame
+            if debug:
+                print(f"  ↳ Processing frame", h + 1, f"[{h+1}/{frames}]")
+
+            for i in range(0, len(angles)):  # for each angle
+                if debug:
+                    print(
+                        f"    ↳ Processing angle",
+                        angles[i],
+                        "°",
+                        f"[{i+1}/{len(angles)}]",
+                    )
+
+                for j in range(0, nx):  # for each lateral res sample
+
+                    for k in range(0, nz):  # for vertical res sample
+
+                        # account for intial depth / same goes for x0
+                        depth = dz * k + z0
+                        position = dx * j + x0
+
+                        (
+                            effective_array_length,
+                            transducers_in_effective_array,
+                            first_transducer,
+                        ) = apod.find_object_effective_aperture(
+                            position, depth, aperture, array_length, pitch
+                        )
+                        apodization = apod.apodization_wrapper(
+                            apodization_function,
+                            first_transducer,
+                            transducers_in_effective_array,
+                            effective_array_length,
+                            array_length,
+                            position,
+                            0.5,
+                            pitch,
+                            nsi_dc_offset,
+                        )
+
+                        # apodization_hamming = apodization_wrapper(
+                        #     "hamming",
+                        #     first_transducer,
+                        #     transducers_in_effective_array,
+                        #     effective_array_length,
+                        #     array_length,
+                        #     position,
+                        #     0.5,
+                        #     pitch,
+                        #     nsi_dc_offset,
+                        # )
+
+                        for l in range(
+                            first_transducer,
+                            first_transducer + transducers_in_effective_array,
+                        ):  # for transducers in effective array
+
+                            delay = (
+                                (depth * cos_angles[i] + position * sin_angles[i])
+                                + (np.sqrt(depth**2 + (l * pitch - position) ** 2))
+                            ) / c - t0_delay[
+                                i
+                            ]  # delay in s
+
+                            exact_delay_idx_float = delay * sampling_rate
+
+                            # for better accuracr, lets apply linear interpolation on our delay values
+                            idx_floor = int(np.floor(exact_delay_idx_float))  # x0
+                            idx_ceil = idx_floor + 1  # x1
+
+                            if 0 <= idx_floor and idx_ceil < samples:
+
+                                weight_ceil = (
+                                    exact_delay_idx_float - idx_floor
+                                )  # wieght for y1
+                                weight_floor = (
+                                    idx_ceil - exact_delay_idx_float
+                                )  # weight for y0
+
+                                val_floor = rf[idx_floor, l, i, h]  # y0
+                                val_ceil = rf[idx_ceil, l, i, h]  # y1
+
+                                interpolated_value = (weight_floor * val_floor) + (
+                                    weight_ceil * val_ceil
+                                )  # y
+
+                                bf[k, j, i, h] += interpolated_value * apodization[l]
+
+        if debug:
+            print("-" * 60)
+            print(f"✓ BEAMFORMING COMPLETE")
+            print(f"  • Output shape: ", bf.shape)
+            print("=" * 60 + "\n")
+        return bf
+
+    def beamforming(self, rf, frames, apodization_function):
+        return self._beamforming(
+            rf,
+            self.nx,
+            self.nz,
+            self.dx,
+            self.dz,
+            self.x0,
+            self.z0,
+            self.delay0,
+            self.pitch,
+            self.c,
+            self.array_length,
+            self.samples,
+            self.sampling_rate,
+            self.aperture,
+            apodization_function,
+            self.nsi_dc_offset,
+            self.using_real_data,
+            frames,
+            self.bf_dtype,
+            self.debug,
+            self.angles,
+        )
