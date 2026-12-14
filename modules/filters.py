@@ -1,22 +1,17 @@
-from scipy.signal import butter, lfilter, envelope, medfilt2d
-from scipy import signal
 import numpy as np
-from scipy import ndimage
-import matplotlib.pyplot as plt
 from numba import njit
+from scipy.signal import butter, lfilter, medfilt2d
 
 
 def filter_hp(bf, fsam, f, nrebound, fixed=0):
-    # subtract continuous componen
-    # bf = bf - np.mean(bf, axis=2, keepdims=True)
-    # butterworth high-pass filter
+    # butterworth high-pass filter (cutoff = 0.6 * f unless `fixed` is given)
     if fixed == 0:
         b, a = butter(3, f * 0.6, "highpass", output="ba", fs=fsam)
     else:
         b, a = butter(3, fixed, "highpass", output="ba", fs=fsam)
     # apply filter along the time dimension
     bff = lfilter(b, a, bf, axis=2)
-    # the first nelim images are eliminated because the filter border effect
+    # the first nrebound images are zeroed because of the filter border effect
     if nrebound > 0:
         bff[:, :, 0:nrebound] = 0
     return bff
@@ -29,13 +24,11 @@ def filter_svd(bf, nelim):
     nz, nx, nt = bf.shape
     # reshape to 2D matrix (space-time)
     m = np.reshape(bf, (nz * nx, nt))
-    # remove mean from each row
-    # m = m - np.mean(m, axis=1, keepdims=True)
     # perform SVD decomposition
     U, S, Vt = np.linalg.svd(m, full_matrices=False)
     # create diagonal matrix from singular values
     Sf = np.diag(S)
-    # set smallest singular values to zero (eliminating noise)
+    # set the nelim largest singular values (tissue clutter) to zero
     Sf[:nelim, :nelim] = 0
 
     # reconstruct filtered matrix
@@ -53,13 +46,11 @@ def svd_noise_profile(bf, noise_component=1):
     nz, nx, nt = bf.shape
     # reshape to 2D matrix (space-time)
     m = np.reshape(bf, (nz * nx, nt))
-    # remove mean from each row
-    # m = m - np.mean(m, axis=1, keepdims=True)
     # perform SVD decomposition
     U, S, Vt = np.linalg.svd(m, full_matrices=False)
     # create diagonal matrix from singular values
     Sf = np.diag(S)
-    # set hifhest singular values to zero (keeping noise)
+    # set highest singular values to zero (keeping noise)
     Sf[:-noise_component, :-noise_component] = 0
     # reconstruct filtered matrix
     mf = U @ Sf @ Vt
@@ -70,34 +61,16 @@ def svd_noise_profile(bf, noise_component=1):
 
 
 def get_noise_profile(bf):
-
     noise_field, _ = svd_noise_profile(bf)
-
     noise_field = np.abs(noise_field)
 
+    # average over the lateral axis, then smooth
     noise_field_avg = np.mean(noise_field, axis=1)
-
-    # noise_field_smooth = np.zeros_like(noise_field_avg)
-
-    # for i in range(noise_field_avg.shape[1]):
-    #     noise_field_smooth[:, i] = moving_average_filter(
-    #         noise_field_avg[:, i], window_size=15
-    #     )
-
     noise_field_smooth = medfilt2d(noise_field_avg, kernel_size=(15, 15))
 
-    # noise_field_smooth = ndimage.uniform_filter(noise_field_avg, size=5, mode="nearest")
-
-    # noise_field_smooth_norm = (noise_field_smooth - np.min(noise_field_smooth)) / (
-    #     np.max(noise_field_smooth) - np.min(noise_field_smooth)
-    # )
-
     noise_field_smooth_image = np.zeros_like(noise_field)
-
     for i in range(noise_field.shape[1]):
-        noise_field_smooth_image[:, i, :] = (
-            noise_field_smooth  # noise_field_smooth_norm
-        )
+        noise_field_smooth_image[:, i, :] = noise_field_smooth
 
     eps = np.finfo(float).eps  # avoid division by zero
     noise_field_smooth_image = np.maximum(noise_field_smooth_image, eps)
@@ -107,13 +80,11 @@ def get_noise_profile(bf):
 
 def filter_hp_svd(bf, fsam, f, nelim):
     bff = filter_hp(bf, fsam, f, 0)
-    # bff = filter_hp(bf, fsam, f, 0, 20000000)
     bff, S = filter_svd(bff, nelim)
     return bff, S
 
 
 def _calculate_axis_doppler_power(time_signal, sampling_rate):
-
     n = len(time_signal)
     time_signal_fft = np.fft.fft(time_signal)
     freq_f = np.fft.fftfreq(n, 1 / sampling_rate)
@@ -129,8 +100,12 @@ def _calculate_axis_doppler_power(time_signal, sampling_rate):
     return pos_flow, neg_flow
 
 
-def get_doppler_flow_images(rf_matrix, sampling_rate, pd_masking: bool = False):
+def positive_frequency_count(n):
+    """Number of FFT bins with frequency >= 0 for a signal of length n."""
+    return (n + 1) // 2
 
+
+def get_doppler_flow_images(rf_matrix, sampling_rate, pd_masking: bool = False):
     num_depth, num_lateral, num_time = rf_matrix.shape
     gray_flow_image = 0
 
@@ -138,25 +113,21 @@ def get_doppler_flow_images(rf_matrix, sampling_rate, pd_masking: bool = False):
         pd_image = get_doppler_power_image(rf_matrix)
         pd_image = 20 * np.log10(pd_image) - np.max(20 * np.log10(pd_image))
         gray_flow_image = np.zeros((num_depth, num_lateral, num_time))
-    # pos_flow_image = np.zeros((num_depth, num_lateral))
-    # neg_flow_image = np.zeros((num_depth, num_lateral))
-    pos_flow_image = np.zeros((num_depth, num_lateral, int(num_time / 2)))
-    neg_flow_image = np.zeros((num_depth, num_lateral, int(num_time / 2)))
+
+    n_pos = positive_frequency_count(num_time)
+    pos_flow_image = np.zeros((num_depth, num_lateral, n_pos))
+    neg_flow_image = np.zeros((num_depth, num_lateral, num_time - n_pos))
 
     for i in range(num_depth):  # depth
         for j in range(num_lateral):  # lateral
-            if pd_masking:
-                if pd_image[i, j] < -40:
-                    gray_flow_image[i, j, :] = rf_matrix[i, j, :]
-                    continue
+            if pd_masking and pd_image[i, j] < -40:
+                gray_flow_image[i, j, :] = rf_matrix[i, j, :]
+                continue
 
             time_signal = rf_matrix[i, j, :]
             pos_flow, neg_flow = _calculate_axis_doppler_power(
                 time_signal, sampling_rate
             )
-
-            # pos_flow_image[i, j] = pos_flow
-            # neg_flow_image[i, j] = neg_flow
             pos_flow_image[i, j, :] = pos_flow
             neg_flow_image[i, j, :] = neg_flow
 
@@ -183,10 +154,9 @@ def filter_movement(rf_data, direction="up"):
 
     instantaneous_phase = np.angle(rf_data)
 
-    for i in range(0, rf_data.shape[1]):  # tranducers
-        for j in range(0, rf_data.shape[0]):  # samples depth
+    for i in range(rf_data.shape[1]):  # transducers
+        for j in range(rf_data.shape[0]):  # samples depth
             for k in range(1, rf_data.shape[2]):  # frames
-
                 phase_shift = (
                     instantaneous_phase[j, i, k] - instantaneous_phase[j, i, k - 1]
                 )
@@ -203,24 +173,13 @@ def filter_movement(rf_data, direction="up"):
 
 
 def moving_average_filter(rf_data, window_size):
-
-    i = 0
     rf_smooth = np.zeros_like(rf_data, dtype=rf_data.dtype)
 
-    while i < len(rf_data) - window_size + 1:
-
+    for i in range(len(rf_data) - window_size + 1):
         window = rf_data[i : i + window_size]
+        rf_smooth[i] = np.sum(window) / window_size
 
-        window_average = np.sum(window) / window_size
-
-        # rf_smooth.append(window_average)
-        rf_smooth[i] = window_average
-
-        i += 1
-
-    rf_smooth[-window_size + 1 :] = rf_smooth[-window_size]
     # fill the rest of the moving averages with the last value
-    # for i in range(window_size - 1):
-    #     moving_averages.append(moving_averages[-1])
+    rf_smooth[-window_size + 1 :] = rf_smooth[-window_size]
 
     return rf_smooth

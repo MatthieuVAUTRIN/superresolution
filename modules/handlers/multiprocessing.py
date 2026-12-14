@@ -1,7 +1,7 @@
+import concurrent.futures
 import timeit
 
 import numpy as np
-import concurrent.futures
 from scipy.io import loadmat
 
 
@@ -14,23 +14,17 @@ class MultiprocessingHandler:
         frames_to_process,
         batch_size,
     ):
-
-        # technical parameters
         self.MAX_WORKERS = MAX_WORKERS
         self.frames_to_process = frames_to_process
         self.batch_size = batch_size
 
     def run_multiprocessing(self, func, cuda=False):
-
         if cuda:
             WORKERS = min(self.MAX_WORKERS, 1)
         else:
             WORKERS = self.MAX_WORKERS
 
-        if self.frames_to_process % self.batch_size == 0:
-            frame_iterations = self.frames_to_process // self.batch_size
-        else:
-            frame_iterations = self.frames_to_process // self.batch_size + 1
+        frame_iterations = -(-self.frames_to_process // self.batch_size)  # ceil
 
         # run multiprocessing
         start_time = timeit.default_timer()
@@ -93,7 +87,7 @@ class MultiprocessingHandler:
                     )
                 )
 
-            # evluate all processes
+            # evaluate all processes
             print("\nWaiting for all batches to complete...\n")
             results = []
             num_success = 0
@@ -137,7 +131,6 @@ class MultiprocessingHandler:
         debug_statement = ""
 
         if using_simulation_data:
-
             rf_matrix = np.load(rf_matrix_path)
             rf_matrix = np.float32(rf_matrix)
 
@@ -147,26 +140,23 @@ class MultiprocessingHandler:
             rf_matrix = rf_matrix[:, :, :, desired_frames[0] : desired_frames[1]]
             debug_statement += f"Imported RF matrix with shape:  {rf_matrix.shape}"
 
-        else:
-            if (
-                using_matlab_data
-            ):  # real data - matlab #!loads entire file high RAM usage
-                rf_matrix = loadmat(rf_matrix_path)
-                rf_matrix = list(rf_matrix.values())[-1]
+        elif using_matlab_data:  # real data - matlab #! loads entire file, high RAM usage
+            rf_matrix = loadmat(rf_matrix_path)
+            rf_matrix = list(rf_matrix.values())[-1]
 
-                if rf_matrix.ndim == 3:
-                    rf_matrix = rf_matrix[:, :, :, np.newaxis]
+            if rf_matrix.ndim == 3:
+                rf_matrix = rf_matrix[:, :, :, np.newaxis]
 
-                rf_matrix = rf_matrix[:, :, :, desired_frames[0] : desired_frames[1]]
-                rf_matrix = np.float32(rf_matrix)
-                debug_statement += f"Imported RF matrix with shape: {rf_matrix.shape}"
-            else:  # real data - numpy
-                rf_matrix = np.lib.format.open_memmap(rf_matrix_path, mode="r")
-                rf_matrix = rf_matrix[:, :, :, desired_frames[0] : desired_frames[1]]
+            rf_matrix = rf_matrix[:, :, :, desired_frames[0] : desired_frames[1]]
+            rf_matrix = np.float32(rf_matrix)
+            debug_statement += f"Imported RF matrix with shape: {rf_matrix.shape}"
+        else:  # real data - numpy
+            rf_matrix = np.lib.format.open_memmap(rf_matrix_path, mode="r")
 
-                if rf_matrix.ndim == 3:
-                    rf_matrix = rf_matrix[:, :, :, np.newaxis]
+            if rf_matrix.ndim == 3:
+                rf_matrix = rf_matrix[:, :, :, np.newaxis]
 
-                debug_statement += f"Imported RF matrix with shape:  {rf_matrix.shape}"
+            rf_matrix = rf_matrix[:, :, :, desired_frames[0] : desired_frames[1]]
+            debug_statement += f"Imported RF matrix with shape:  {rf_matrix.shape}"
 
         return rf_matrix, debug_statement

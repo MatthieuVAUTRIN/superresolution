@@ -1,9 +1,3 @@
-import json
-import timeit
-import os
-import math
-
-import numpy as np
 import numpy as np
 from numba import njit
 
@@ -32,7 +26,7 @@ class Das:
         self.dz = params["image"]["dz"]
         self.x0 = params["image"]["x0"]
         self.z0 = params["image"]["z0"]
-        # mutliplying delay by interpolation rate to make sure its correct
+        # multiply delay by the interpolation factor to keep it consistent
         self.delay0 = (
             params["rf"]["delay0"] * params["rf"]["interpolation_factor"]
             if interpolate_data
@@ -77,7 +71,6 @@ class Das:
         angles,
     ):
 
-        # var initrt
         fixed_delay = delay0 / c
 
         bf = np.zeros((nz, nx, len(angles), frames), dtype=bf_dtype)
@@ -92,19 +85,7 @@ class Das:
                 t0_delay[i] + ((array_length * pitch) * sin_angle / c) * (angles[i] < 0)
                 for i, sin_angle in enumerate(sin_angles)
             ]
-            min_t0_delay = min(t0_delay)
-            # t0_delay = [t0_delay[i] - min_t0_delay for i in range(len(t0_delay))]
-
-        # scaled_dx = (
-        #     array_length * pitch
-        # ) / nx  #! works for data with x0 = 0 otherwise we need to calculate the actual
-        # scaled_dz = (
-        #     samples / sampling_rate * c / 2
-        # ) / nz  #! dstance to image xmax - xmin
-
-        # Maximum imaging depth
-
-        # scaled_dz = dz * nz / samples
+        min_t0_delay = min(t0_delay)  # only used in the debug output
 
         if debug:
             print("\n" + "=" * 60)
@@ -146,7 +127,7 @@ class Das:
 
                     for k in range(0, nz):  # for vertical res sample
 
-                        # account for intial depth / same goes for x0
+                        # account for initial depth / same goes for x0
                         depth = dz * k + z0
                         position = dx * j + x0
 
@@ -169,18 +150,6 @@ class Das:
                             nsi_dc_offset,
                         )
 
-                        # apodization_hamming = apodization_wrapper(
-                        #     "hamming",
-                        #     first_transducer,
-                        #     transducers_in_effective_array,
-                        #     effective_array_length,
-                        #     array_length,
-                        #     position,
-                        #     0.5,
-                        #     pitch,
-                        #     nsi_dc_offset,
-                        # )
-
                         for l in range(
                             first_transducer,
                             first_transducer + transducers_in_effective_array,
@@ -189,13 +158,11 @@ class Das:
                             delay = (
                                 (depth * cos_angles[i] + position * sin_angles[i])
                                 + (np.sqrt(depth**2 + (l * pitch - position) ** 2))
-                            ) / c - t0_delay[
-                                i
-                            ]  # delay in s
+                            ) / c - t0_delay[i]  # delay in s
 
                             exact_delay_idx_float = delay * sampling_rate
 
-                            # for better accuracr, lets apply linear interpolation on our delay values
+                            # linear interpolation between the two nearest samples for better accuracy
                             idx_floor = int(np.floor(exact_delay_idx_float))  # x0
                             idx_ceil = idx_floor + 1  # x1
 
@@ -203,7 +170,7 @@ class Das:
 
                                 weight_ceil = (
                                     exact_delay_idx_float - idx_floor
-                                )  # wieght for y1
+                                )  # weight for y1
                                 weight_floor = (
                                     idx_ceil - exact_delay_idx_float
                                 )  # weight for y0

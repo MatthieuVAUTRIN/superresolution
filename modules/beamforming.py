@@ -1,18 +1,8 @@
-import json
-import timeit
 import os
-import math
+import traceback
 
 import numpy as np
-from scipy.io import loadmat
-import matplotlib.pyplot as plt
-import concurrent.futures
-from numba import njit
-from scipy.signal import envelope, firwin, hilbert
-from scipy import fft
-from scipy.io import loadmat
 
-from modules.beamformers.GCF_NSI import GcfNSI
 from modules.handlers.bf_handler import BeamformerHandler
 from modules.handlers.multiprocessing import MultiprocessingHandler
 
@@ -21,7 +11,6 @@ class Beamforming(BeamformerHandler):
 
     def __init__(
         self,
-        # beamformer_type,
         beamformer_type: str,
         # beamformer parameters
         nsi_dc_offset: float,
@@ -83,18 +72,6 @@ class Beamforming(BeamformerHandler):
             self.apodization_functions,
         ) = self._init_beamforming()
 
-        # GcfNSI.__init__(
-        #     self,
-        #     params=self.params,
-        #     nsi_dc_offset=nsi_dc_offset,
-        #     sampling_rate=self.sampling_rate,
-        #     samples=self.samples,
-        #     using_real_data=not self.using_simulation_data,
-        #     interpolate_data=self.interpolate_data,
-        #     bf_dtype=self.bf_dtype,
-        #     debug=self.debug,
-        # )
-
         BeamformerHandler.__init__(
             self,
             beamformer_type=self.beamformer_type,
@@ -113,9 +90,7 @@ class Beamforming(BeamformerHandler):
     def __get_samples_depth_lateral_resolution(
         self, acq_depth, array_len, pitch, dx, dz
     ):
-        samples_for_acquisition_depth = int(
-            acq_depth / dz
-        )  #! modification here, we /2 because round-trip
+        samples_for_acquisition_depth = int(acq_depth / dz)
         samples_for_array_length = int(array_len * pitch / dx)
 
         return samples_for_acquisition_depth, samples_for_array_length
@@ -132,7 +107,6 @@ class Beamforming(BeamformerHandler):
         )
 
     def _init_beamforming(self):
-
         if self.convert_complex:
             bf_dtype = np.complex64
         else:
@@ -153,7 +127,6 @@ class Beamforming(BeamformerHandler):
 
         samples_for_acquisition_depth, samples_for_array_length = (
             self.__get_samples_depth_lateral_resolution(
-                # self.params["array"]["acq_depth"][1],
                 self.params["array"]["acq_depth"][1]
                 - self.params["array"]["acq_depth"][0],
                 self.params["array"]["length"],
@@ -190,7 +163,6 @@ class Beamforming(BeamformerHandler):
             samples,
             sampling_rate,
             bf_dtype,
-            # frame_iterations,
             samples_for_acquisition_depth,
             samples_for_array_length,
             apo_funcs,
@@ -206,9 +178,7 @@ class Beamforming(BeamformerHandler):
             tuple: (batch_idx, True) if successful, (batch_idx, False) otherwise.
         """
         try:
-
             # Load rf data for the current batch
-
             rf_matrix, debug_statement = self.mp_handler.load_rf_data(
                 self.rf_matrix_path,
                 [start_frame, start_frame + current_batch_size],
@@ -256,7 +226,7 @@ class Beamforming(BeamformerHandler):
                     destination=f"{self.bf_data_path}{self.folder_name}/",
                 )
 
-            # summing all angles in bf matries
+            # summing all angles in bf matrices
             bf_apodized_matrices_summed = [
                 np.sum(bf_apodized_matrices_loaded, axis=2)
                 for bf_apodized_matrices_loaded in bf_matrices
@@ -300,14 +270,12 @@ class Beamforming(BeamformerHandler):
                 + "=" * 60
                 + "\n"
             )
-            return (batch_idx, True)  # return process status for easier debuging
+            return (batch_idx, True)  # return process status for easier debugging
 
         except Exception as e:
             print(
                 f"!!! Error in process {os.getpid()} processing batch {batch_idx} (frames {start_frame} to {start_frame + current_batch_size}): {e}"
             )
-            import traceback
-
             traceback.print_exc()
             return (batch_idx, False)
 

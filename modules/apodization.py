@@ -1,5 +1,4 @@
 import numpy as np
-import numpy as np
 from numba import njit
 
 
@@ -171,7 +170,5 @@ def apodization_wrapper(
                 pitch,
                 offset=0,
             )
-        case "":
-            return np.ones(array_length)
-        case _:
+        case _:  # "" or unknown name: no apodization
             return np.ones(array_length)

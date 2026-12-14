@@ -45,19 +45,19 @@ class BeamformerHandler(Das, DasGPU, Dmas, gDMAS, GcfNSI):
             "gcf_nsi": self._init_gcf_nsi,
         }
 
-        init_function = switcher.get(
-            beamformer_type, lambda: "Invalid beamformer type"
-        )  # setting default to a lambda function to match the callable type
+        init_function = switcher.get(self.beamformer_type)
+        if init_function is None:
+            raise ValueError(
+                f"Invalid beamformer type: {beamformer_type!r}. "
+                f"Expected one of: {', '.join(switcher)}"
+            )
 
-        #! create wrapper later if needed bevause of paramters discrepancies
-        if callable(init_function) != None:
-            self.beamformer_cpu, self.beamformer_gpu = init_function()
-        else:
-            raise ValueError(init_function)
+        #! create wrapper later if needed because of parameters discrepancies
+        self.beamformer_cpu, self.beamformer_gpu = init_function()
 
     @staticmethod
     def is_NSI(beamformer_type):
-        return True if beamformer_type in ["nsi", "gcf_nsi"] else False
+        return beamformer_type in ["nsi", "gcf_nsi"]
 
     def _init_das(self):
         print("Initializing DAS beamformer - CPU and GPU available")

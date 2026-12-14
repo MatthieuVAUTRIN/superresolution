@@ -1,83 +1,9 @@
-import json
-import timeit
-import os
-import math
-
-from modules.dsp import fft
-
 import numpy as np
-from numba import njit, objmode
+from numba import njit
 
-
-@njit()
-def delay_value(
-    rf,
-    depth,
-    position,
-    pitch,
-    c,
-    cos_angles,
-    sin_angles,
-    t0_delay,
-    samples,
-    sampling_rate,
-    current_angle,
-    current_transducer,
-    current_frame,
-):
-    """
-    Calculate the interpolated delay value for a given depth, position, and angle
-
-    Parameters:
-    -----------
-    param rf: RF data matrix
-    param depth: Depth of the object in meters
-    param position: Lateral position of the object in meters
-    param pitch: Pitch of the transducer array in meters
-    param c: Speed of sound in the medium in m/s
-    param cos_angles: List of cosine values for the angles
-    param sin_angles: List of sine values for the angles
-    param t0_delay: Initial delay values for each angle
-    param samples: Total number of samples in the RF data
-    param sampling_rate: Sampling rate in Hz
-    param current_angle: Index of the current angle being processed
-    param current_transducer: Index of the current transducer being processed
-    param current_frame: Index of the current frame being processed
-
-    Returns:
-    -----------
-    return: Interpolated delay value for the given parameters
-    """
-    i = current_angle
-    l = current_transducer
-    h = current_frame
-
-    interpolated_value = 0
-
-    delay1 = (
-        (depth * cos_angles[i] + position * sin_angles[i])
-        + (np.sqrt(depth**2 + (l * pitch - position) ** 2))
-    ) / c - t0_delay[
-        i
-    ]  # delay in s
-
-    exact_delay_idx_float = delay1 * sampling_rate
-
-    # for better accuracr, lets apply linear interpolation on our delay values
-    idx_floor = int(np.floor(exact_delay_idx_float))  # x0
-    idx_ceil = idx_floor + 1  # x1
-
-    if 0 <= idx_floor and idx_ceil < samples:
-
-        weight_ceil = exact_delay_idx_float - idx_floor  # wieght for y1
-        weight_floor = idx_ceil - exact_delay_idx_float  # weight for y0
-
-        val_floor = rf[idx_floor, l, i, h]  # y0
-        val_ceil = rf[idx_ceil, l, i, h]  # y1
-
-        interpolated_value = (weight_floor * val_floor) + (weight_ceil * val_ceil)  # y
-
-    return interpolated_value
+from modules.apodization import find_object_effective_aperture
+from modules.beamformers.common import apodization_wrapper, delay_value
+from modules.dsp import fft
 
 
 @njit()
@@ -121,135 +47,6 @@ def dynamic_DC_bias(gcf, beta, b):
     return dc
 
 
-@njit()
-def find_object_effective_aperture(
-    current_position, current_depth, aperture, array_length, pitch
-):
-    effective_array_length = current_depth / aperture
-    first_transducer = -1
-    transducers_in_effective_array = 0
-    for j in range(0, array_length):
-        if (
-            j * pitch >= current_position - effective_array_length / 2
-            and j * pitch <= current_position + effective_array_length / 2
-        ):
-            if first_transducer == -1:
-                first_transducer = j
-            transducers_in_effective_array += 1
-    return effective_array_length, transducers_in_effective_array, first_transducer
-
-
-@njit()
-def generate_zm_apodization(
-    first_transducer,
-    transducers_in_effective_array,
-    array_length,
-    offset=0,
-    mirror=False,
-):
-
-    result = np.zeros(array_length) + offset
-
-    for transducer_idx in range(array_length):
-        if (
-            transducer_idx - first_transducer >= 0
-        ):  # making sure we are in the effective array range
-
-            transducer_relative_idx = transducer_idx - first_transducer
-
-            if 0 <= transducer_relative_idx < transducers_in_effective_array / 2:
-                result[transducer_idx] = (-1 if mirror else 1) + offset
-            elif (
-                transducers_in_effective_array / 2
-                <= transducer_relative_idx
-                < transducers_in_effective_array
-            ):
-                result[transducer_idx] = (1 if mirror else -1) + offset
-
-    return result
-
-
-@njit()
-def generate_rectangle_apodization(
-    current_position,
-    effective_array_length,
-    array_length,
-    amount_kept,
-    pitch,
-    offset=0,
-):
-    result = np.zeros(array_length) + offset
-    half_array = effective_array_length / 2
-    amount_trimmed = (1 - amount_kept) * half_array
-
-    for transducer_idx in range(array_length):
-
-        position = transducer_idx * pitch
-        lower_bound = current_position - half_array + amount_trimmed
-        upper_bound = current_position + half_array - amount_trimmed
-
-        if lower_bound <= position <= upper_bound:
-            result[transducer_idx] = 1 + offset
-        else:
-            result[transducer_idx] = 0 + offset
-
-    return result
-
-
-@njit()
-def apodization_wrapper(
-    apodization_function,
-    first_transducer,
-    transducers_in_effective_array,
-    effective_array_length,
-    array_length,
-    current_position,
-    amount_kept,
-    pitch,
-    nsi_dc_offset,
-    offset=0,
-    mirror=False,
-):
-    match apodization_function:
-        case "zm":
-            return generate_zm_apodization(
-                first_transducer,
-                transducers_in_effective_array,
-                array_length,
-                offset=0,
-                mirror=False,
-            )
-        case "dc1":
-            return generate_zm_apodization(
-                first_transducer,
-                transducers_in_effective_array,
-                array_length,
-                offset=nsi_dc_offset,
-                mirror=False,
-            )
-        case "dc2":
-            return generate_zm_apodization(
-                first_transducer,
-                transducers_in_effective_array,
-                array_length,
-                offset=nsi_dc_offset,
-                mirror=True,
-            )
-        case "rectangle":
-            return generate_rectangle_apodization(
-                current_position,
-                effective_array_length,
-                array_length,
-                amount_kept,
-                pitch,
-                offset=0,
-            )
-        case "":
-            return np.ones(array_length)
-        case _:
-            return np.ones(array_length)
-
-
 class GcfNSI:
     def __init__(
         self,
@@ -271,7 +68,7 @@ class GcfNSI:
         self.dz = params["image"]["dz"]
         self.x0 = params["image"]["x0"]
         self.z0 = params["image"]["z0"]
-        # mutliplying delay by interpolation rate to make sure its correct
+        # multiply delay by the interpolation factor to keep it consistent
         self.delay0 = (
             params["rf"]["delay0"] * params["rf"]["interpolation_factor"]
             if interpolate_data
@@ -315,7 +112,6 @@ class GcfNSI:
         angles,
     ):
 
-        # var initrt
         fixed_delay = delay0 / c
 
         bf = np.zeros((nz, nx, 1, frames), dtype=bf_dtype)
@@ -332,8 +128,7 @@ class GcfNSI:
                 t0_delay[i] + ((array_length * pitch) * sin_angle / c) * (angles[i] < 0)
                 for i, sin_angle in enumerate(sin_angles)
             ]
-            min_t0_delay = min(t0_delay)
-            # t0_delay = [t0_delay[i] - min_t0_delay for i in range(len(t0_delay))]
+        min_t0_delay = min(t0_delay)  # only used in the debug output
 
         if debug:
             print("\n" + "=" * 60)
@@ -360,9 +155,9 @@ class GcfNSI:
 
                 for j in range(0, nz):  # for vertical res sample
 
-                    delay_values[:] = 0  # reset delay values for each frame
+                    delay_values[:] = 0  # reset delay values for each pixel
 
-                    # account for intial depth / same goes for x0
+                    # account for initial depth / same goes for x0
                     depth = dz * j + z0
                     position = dx * i + x0
 

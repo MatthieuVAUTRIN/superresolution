@@ -1,12 +1,11 @@
 import os
+import traceback
 
 import numpy as np
-import matplotlib.pyplot as plt
 from kneed import KneeLocator
 
+from modules import dsp, filters
 from modules.handlers.multiprocessing import MultiprocessingHandler
-from modules import filters
-from modules import dsp
 
 
 class Preprocessing:
@@ -68,7 +67,6 @@ class Preprocessing:
         self.directional_filter_direction = directional_filter_direction
 
     def _init_preprocessing(self):
-
         if self.convert_complex:
             rf_dtype = np.complex64
         else:
@@ -110,7 +108,6 @@ class Preprocessing:
         """
         try:
             # Load rf data for the current batch
-
             rf_matrix, debug_statement = self.mp_handler.load_rf_data(
                 self.rf_matrix_path,
                 [start_frame, start_frame + current_batch_size],
@@ -128,6 +125,11 @@ class Preprocessing:
 
             actual_loaded_frames = rf_matrix.shape[3]
 
+            # real numpy data is loaded as a read-only memmap: the filters below
+            # write in place, so work on an in-memory copy
+            if not rf_matrix.flags.writeable:
+                rf_matrix = np.array(rf_matrix)
+
             if self.convert_complex:
                 rf_matrix = dsp.get_iq(rf_matrix, axis=0)
 
@@ -144,7 +146,6 @@ class Preprocessing:
                 )
 
                 for j in range(actual_loaded_frames):
-
                     rf_matrix_tmp[:, :, :, j] = dsp.interpolate_rf(
                         rf_matrix[:, :, :, j],
                         self.params["rf"]["sampling_rate"],
@@ -153,11 +154,10 @@ class Preprocessing:
                     )
 
                 rf_matrix = rf_matrix_tmp
-
                 del rf_matrix_tmp
 
             if self.apply_hp:
-                for i in range(0, len(self.params["rf"]["angles"])):
+                for i in range(len(self.params["rf"]["angles"])):
                     rf_matrix[:, :, i, :] = filters.filter_hp(
                         rf_matrix[:, :, i, :],
                         self.sampling_rate,
@@ -168,7 +168,7 @@ class Preprocessing:
 
             if self.apply_hp_svd:
                 min_singular_value = 0
-                for i in range(0, len(self.params["rf"]["angles"])):
+                for i in range(len(self.params["rf"]["angles"])):
                     rf_matrix[:, :, i, :], S = filters.filter_hp_svd(
                         rf_matrix[:, :, i, :],
                         self.sampling_rate,
@@ -185,17 +185,21 @@ class Preprocessing:
                 )
 
             if self.apply_noise_profile:
-                for i in range(0, len(self.params["rf"]["angles"])):
-                    rf_matrix[:, :, i, :], _ = filters.svd_noise_equalization_3d(
-                        rf_matrix[:, :, i, :], window_length=128
-                    )
+                # noise equalization: divide by the smoothed SVD noise profile
+                for i in range(len(self.params["rf"]["angles"])):
+                    rf_matrix[:, :, i, :] = rf_matrix[
+                        :, :, i, :
+                    ] / filters.get_noise_profile(rf_matrix[:, :, i, :])
 
             if self.apply_directional_filter:
-                for i in range(0, len(self.params["rf"]["angles"])):
-
+                # positive flow goes in the first half of the batch frames,
+                # negative flow in the second half
+                n_pos = filters.positive_frequency_count(actual_loaded_frames)
+                for i in range(len(self.params["rf"]["angles"])):
                     (
-                        rf_matrix[:, :, i, : int(self.frames_to_process / 2)],
-                        rf_matrix[:, :, i, int(self.frames_to_process / 2) :],
+                        rf_matrix[:, :, i, :n_pos],
+                        rf_matrix[:, :, i, n_pos:],
+                        _,
                     ) = filters.get_doppler_flow_images(
                         rf_matrix[:, :, i, :],
                         self.sampling_rate,
@@ -239,14 +243,12 @@ class Preprocessing:
                 + "=" * 60
                 + "\n"
             )
-            return (batch_idx, True)  # return process status for easier debuging
+            return (batch_idx, True)  # return process status for easier debugging
 
         except Exception as e:
             print(
                 f"!!! Error in process {os.getpid()} processing batch {batch_idx} (frames {start_frame} to {start_frame + current_batch_size}): {e}"
             )
-            import traceback
-
             traceback.print_exc()
             return (batch_idx, False)
 

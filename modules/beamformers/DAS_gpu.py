@@ -1,13 +1,7 @@
-import json
-import timeit
-import os
 import math
 
 import numpy as np
-import numpy as np
-from numba import njit
-from numba import cuda
-from numba import float32
+from numba import cuda, float32
 
 
 @cuda.jit(device=True)
@@ -37,8 +31,6 @@ def generate_zm_apodization(
     offset,
     mirror,
 ):
-
-    # result = np.zeros(array_length) + offset
     for i in range(array_length):
         apo_func[i] = offset
 
@@ -58,8 +50,6 @@ def generate_zm_apodization(
             ):
                 apo_func[transducer_idx] = (1 if mirror else -1) + offset
 
-    # return apo_func
-
 
 @cuda.jit(device=True)
 def generate_rectangle_apodization(
@@ -71,8 +61,6 @@ def generate_rectangle_apodization(
     pitch,
     offset,
 ):
-    # result = cuda.local.array(array_length, dtype=float32)
-
     for i in range(array_length):
         apo_func[i] = offset
 
@@ -88,8 +76,6 @@ def generate_rectangle_apodization(
         if lower_bound <= position <= upper_bound:
             apo_func[transducer_idx] = 1 + offset
 
-    # return apo_func
-
 
 @cuda.jit(device=True)
 def generate_hamming_apodization(
@@ -101,8 +87,6 @@ def generate_hamming_apodization(
     pitch,
     offset=0,
 ):
-    # result = cuda.local.array(array_length, dtype=float32)
-
     for i in range(array_length):
         apo_func[i] = offset
 
@@ -147,6 +131,9 @@ def apodization_wrapper(
     nsi_dc_offset,
     offset,
 ):
+    # apo_name is the sum of the ASCII codes of the apodization name
+    # (see DasGPU.beamforming_gpu): zm=231, dc1=248, dc2=249,
+    # rectangle=949, hamming=737
     if apo_name == 231:
         generate_zm_apodization(
             apo_func,
@@ -217,7 +204,7 @@ class DasGPU:
         self.dz = params["image"]["dz"]
         self.x0 = params["image"]["x0"]
         self.z0 = params["image"]["z0"]
-        # mutliplying delay by interpolation rate to make sure its correct
+        # multiply delay by the interpolation factor to keep it consistent
         self.delay0 = (
             params["rf"]["delay0"] * params["rf"]["interpolation_factor"]
             if interpolate_data
@@ -270,7 +257,7 @@ class DasGPU:
 
                 if lat_res < nx and ver_res < nz:
 
-                    # account for intial depth / same goes for x0
+                    # account for initial depth / same goes for x0
                     depth = dz * ver_res + z0
                     position = dx * lat_res + x0
 
@@ -311,13 +298,11 @@ class DasGPU:
                                     depth**2 + (trans_idx * pitch - position) ** 2
                                 )
                             )
-                        ) / c - t0_delay[
-                            i
-                        ]  # delay in s
+                        ) / c - t0_delay[i]  # delay in s
 
                         exact_delay_idx_float = delay * sampling_rate
 
-                        # for better accuracr, lets apply linear interpolation on our delay values
+                        # linear interpolation between the two nearest samples for better accuracy
                         idx_floor = int(math.floor(exact_delay_idx_float))  # x0
                         idx_ceil = idx_floor + 1  # x1
 
@@ -325,7 +310,7 @@ class DasGPU:
 
                             weight_ceil = (
                                 exact_delay_idx_float - idx_floor
-                            )  # wieght for y1
+                            )  # weight for y1
                             weight_floor = (
                                 idx_ceil - exact_delay_idx_float
                             )  # weight for y0
